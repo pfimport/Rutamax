@@ -668,6 +668,20 @@ input[type=checkbox]{width:auto;cursor:pointer}
   </div>
 </div>
 
+<div class="modal-bg" id="modal-clientes">
+  <div class="modal" style="max-width:980px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap">
+      <h2 id="clientes-title">Clientes</h2>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-secondary btn-sm" onclick="exportarClientesCSV()">📥 Exportar Excel</button>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-clientes')">Cerrar</button>
+      </div>
+    </div>
+    <input type="text" id="clientes-buscar" placeholder="Buscar cliente..." oninput="renderClientes()" style="width:100%;margin-bottom:12px"/>
+    <div id="clientes-content"></div>
+  </div>
+</div>
+
 <div class="modal-bg" id="modal-cuenta">
   <div class="modal" style="max-width:820px">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
@@ -947,6 +961,7 @@ async function loadVendedores() {
           <td><span class="chip ${v.activo?'chip-active':'chip-inactive'}">${v.activo?'Activo':'Inactivo'}</span></td>
           <td>${v.fecha_alta?.slice(0,10)||''}</td>
           <td style="display:flex;gap:6px">
+            <button class="btn btn-secondary btn-sm" onclick="abrirClientes(${v.id})" title="Clientes de este vendedor">👥 Clientes</button>
             <button class="btn btn-green btn-sm" onclick="abrirCuenta(${v.id})" title="Cuenta: comisiones y pagos">💰 Cuenta</button>
             <button class="btn btn-secondary btn-sm" onclick='openModalVendedor(${JSON.stringify(v)})'>✏️</button>
             <button class="btn btn-danger btn-sm" onclick="toggleActivo(${v.id},${v.activo?0:1})">${v.activo?'Desactivar':'Activar'}</button>
@@ -1612,6 +1627,72 @@ async function desmarcarPagada(rid) {
     toast('Comisión desmarcada como pagada');
     loadResumenes();
   } catch(e) { toast(e.message, 'err'); }
+}
+
+// ── Clientes por vendedor ─────────────────────────────────────────────────────
+let _clientesActual = null;
+
+async function abrirClientes(vid) {
+  try {
+    _clientesActual = await api(`/vendedores/${vid}/clientes`);
+    $('clientes-title').textContent = `Clientes — ${_clientesActual.vendedor.nombre}`;
+    $('clientes-buscar').value = '';
+    renderClientes();
+    openModal('modal-clientes');
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+function renderClientes() {
+  const d = _clientesActual;
+  if (!d) return;
+  const q = ($('clientes-buscar').value || '').trim().toLowerCase();
+  const lista = d.clientes.filter(c =>
+    !q || (c.nombre || '').toLowerCase().includes(q) || (c.cuit || '').toLowerCase().includes(q));
+  const tot = d.totales;
+  const filas = lista.map(c => `
+    <tr>
+      <td style="font-weight:600">${c.nombre || '—'}${c.asignado ? '' : ' <span class="pill pill-yellow" style="font-size:10px" title="Tiene facturas de este vendedor pero el cliente está asignado a otro">solo facturas</span>'}</td>
+      <td>${c.cant_facturas}</td>
+      <td class="fmt-currency" style="color:var(--green)">${fmt(c.cobrado_anio)}</td>
+      <td class="fmt-currency">${fmt(c.cobrado_total)}</td>
+      <td class="fmt-currency" style="color:var(--yellow)">${c.por_cobrar ? fmt(c.por_cobrar) : '—'}</td>
+      <td>${c.ultima_factura?.slice(0,10) || '—'}</td>
+      <td>${c.ultimo_cobro?.slice(0,10) || '—'}</td>
+    </tr>`).join('');
+  $('clientes-content').innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px">
+      <div style="background:var(--surface2);border-radius:8px;padding:10px">
+        <div class="label">Clientes</div><div style="font-size:18px;font-weight:700">${tot.clientes}</div></div>
+      <div style="background:var(--surface2);border-radius:8px;padding:10px">
+        <div class="label">Cobrado ${d.anio}</div><div style="font-size:18px;font-weight:700;color:var(--green)">${fmt(tot.cobrado_anio)}</div></div>
+      <div style="background:var(--surface2);border-radius:8px;padding:10px">
+        <div class="label">Cobrado total</div><div style="font-size:18px;font-weight:700">${fmt(tot.cobrado_total)}</div></div>
+      <div style="background:var(--surface2);border-radius:8px;padding:10px">
+        <div class="label">Por cobrar</div><div style="font-size:18px;font-weight:700;color:var(--yellow)">${fmt(tot.por_cobrar)}</div></div>
+    </div>
+    <div class="tbl-wrap" style="max-height:420px;overflow-y:auto">
+    <table>
+      <thead><tr><th>Cliente</th><th>Facturas</th><th>Cobrado ${d.anio}</th><th>Cobrado total</th><th>Por cobrar</th><th>Última factura</th><th>Último cobro</th></tr></thead>
+      <tbody>${filas || '<tr><td colspan="7" style="color:var(--muted)">No hay clientes para mostrar</td></tr>'}</tbody>
+    </table></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:8px">
+      Los montos son netos sin IVA y cuentan solo las facturas de este vendedor (las notas de crédito restan).
+    </div>`;
+}
+
+function exportarClientesCSV() {
+  const d = _clientesActual;
+  if (!d) return;
+  const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const cab = ['Cliente', 'CUIT', 'Facturas', `Cobrado ${d.anio}`, 'Cobrado total', 'Por cobrar', 'Ultima factura', 'Ultimo cobro'];
+  const filas = d.clientes.map(c => [c.nombre, c.cuit, c.cant_facturas, c.cobrado_anio, c.cobrado_total,
+    c.por_cobrar, c.ultima_factura?.slice(0,10), c.ultimo_cobro?.slice(0,10)].map(esc).join(';'));
+  const csv = '\uFEFF' + [cab.map(esc).join(';'), ...filas].join('\r\n');
+  const blob = new Blob([csv], {type: 'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `clientes_${d.vendedor.nombre.replace(/\s+/g, '_')}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
 }
 
 // ── Cuenta de la vendedora (comisiones vs pagos) ───────────────────────────────

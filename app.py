@@ -258,6 +258,85 @@ def listar_clientes(buscar: str = "", page: int = 1, limit: int = 50):
     return {"items": rows_to_list(rows), "total": total, "page": page}
 
 
+@app.get("/api/vendedores/{vid}/clientes")
+def clientes_de_vendedor(vid: int):
+    """Listado de clientes de un vendedor con lo facturado/cobrado a cada uno.
+
+    Incluye los clientes asignados al vendedor y también los que tienen facturas suyas
+    aunque la asignación del cliente sea otra (por ejemplo, facturas reasignadas una a una).
+    Los números cuentan solo las facturas atribuidas a este vendedor, igual que las comisiones."""
+    anio_actual = datetime.now().year
+    with get_conn() as conn:
+        vend = conn.execute("SELECT id, nombre FROM vendedores WHERE id = ?", (vid,)).fetchone()
+        if not vend:
+            raise HTTPException(404, "Vendedor no encontrado")
+
+        clientes = {}
+
+        def _clave(cid, nombre):
+            return f"id:{cid}" if cid else f"n:{(nombre or '').strip().upper()}"
+
+        # 1) Clientes asignados al vendedor
+        for r in conn.execute(
+            "SELECT cliente_id_xubio, nombre_cliente, cuit FROM clientes_vendedor WHERE vendedor_id = ?",
+            (vid,),
+        ).fetchall():
+            clientes[_clave(r["cliente_id_xubio"], r["nombre_cliente"])] = {
+                "cliente_id": r["cliente_id_xubio"], "nombre": r["nombre_cliente"],
+                "cuit": r["cuit"], "asignado": True,
+                "cant_facturas": 0, "cobrado_total": 0.0, "cobrado_anio": 0.0,
+                "por_cobrar": 0.0, "ultima_factura": None, "ultimo_cobro": None,
+            }
+
+        # 2) Estadísticas desde las facturas atribuidas a este vendedor
+        for f in conn.execute(
+            """SELECT cliente_id_xubio, cliente_nombre, neto, estado, fecha_emision,
+                      fecha_cobro, periodo_cobro_anio, tipo
+               FROM facturas WHERE vendedor_id = ?""",
+            (vid,),
+        ).fetchall():
+            k = _clave(f["cliente_id_xubio"], f["cliente_nombre"])
+            c = clientes.get(k)
+            if c is None:
+                c = clientes[k] = {
+                    "cliente_id": f["cliente_id_xubio"], "nombre": f["cliente_nombre"],
+                    "cuit": None, "asignado": False,
+                    "cant_facturas": 0, "cobrado_total": 0.0, "cobrado_anio": 0.0,
+                    "por_cobrar": 0.0, "ultima_factura": None, "ultimo_cobro": None,
+                }
+            neto = f["neto"] or 0
+            es_nc = _is_nota_credito(f["tipo"])
+            if not es_nc:
+                c["cant_facturas"] += 1
+            if f["estado"] in ("cobrada", "pagada", "cancelada"):
+                c["cobrado_total"] += neto          # las notas de crédito restan
+                if f["periodo_cobro_anio"] == anio_actual:
+                    c["cobrado_anio"] += neto
+                if f["fecha_cobro"] and (c["ultimo_cobro"] is None or f["fecha_cobro"] > c["ultimo_cobro"]):
+                    c["ultimo_cobro"] = f["fecha_cobro"]
+            elif neto > 0:
+                c["por_cobrar"] += neto
+            fe = f["fecha_emision"]
+            if fe and (c["ultima_factura"] is None or fe > c["ultima_factura"]):
+                c["ultima_factura"] = fe
+
+    items = sorted(clientes.values(), key=lambda c: (c["nombre"] or "").upper())
+    for c in items:
+        for k in ("cobrado_total", "cobrado_anio", "por_cobrar"):
+            c[k] = round(c[k], 2)
+    return {
+        "vendedor": {"id": vend["id"], "nombre": vend["nombre"]},
+        "anio": anio_actual,
+        "clientes": items,
+        "totales": {
+            "clientes": len(items),
+            "cobrado_total": round(sum(c["cobrado_total"] for c in items), 2),
+            "cobrado_anio": round(sum(c["cobrado_anio"] for c in items), 2),
+            "por_cobrar": round(sum(c["por_cobrar"] for c in items), 2),
+        },
+    }
+
+
 @app.post("/api/clientes/{cliente_xubio_id}/asignar")
 def asignar_vendedor_a_cliente(cliente_xubio_id: str, body: AsignarVendedor):
     with get_conn() as conn:
